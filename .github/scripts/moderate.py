@@ -462,71 +462,63 @@ response = requests.post(
 
 response.raise_for_status()
 
-data = response.json()
-
-
-text = (
-    data["choices"][0]["message"]["content"]
-    .strip()
-)
-
-
-print(f"Raw AI response: {text}")
-
-
 # ---------------------------------------------------------
-# 兼容 ```json ... ```
+# 严格校验 AI 输出：格式或数值异常时保留评论
 # ---------------------------------------------------------
 
-if text.startswith("```"):
-    text = text.removeprefix("```json")
-    text = text.removeprefix("```")
-    text = text.removesuffix("```")
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError("Non-finite JSON constant")
+
+
+try:
+    data = response.json()
+    text = data["choices"][0]["message"]["content"]
+    if not isinstance(text, str):
+        raise ValueError("Expected text content")
     text = text.strip()
 
+    # 兼容完整的 Markdown JSON 代码块
+    if text.startswith("```"):
+        if not text.endswith("```"):
+            raise ValueError("Unclosed JSON code fence")
+        text = text.removeprefix("```json")
+        text = text.removeprefix("```")
+        text = text.removesuffix("```")
+        text = text.strip()
 
-try:
-    result = json.loads(text)
-
-except Exception:
-    print("Invalid AI response:")
-    print(text)
-
-    # 解析失败绝不删除
-    sys.exit(0)
-
-
-action = (
-    str(result.get("action", "keep"))
-    .strip()
-    .lower()
-)
-
-try:
-    confidence = float(
-        result.get("confidence", 0)
+    result = json.loads(
+        text,
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
     )
+    if not isinstance(result, dict):
+        raise ValueError("Expected JSON object")
+
+    action = result.get("action")
+    confidence = result.get("confidence")
+    reason = result.get("reason")
+
+    if action not in ("keep", "delete"):
+        raise ValueError("Invalid action")
+    # bool 是 int 的子类，必须明确排除；区间检查同时拒绝 NaN/Infinity。
+    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        raise ValueError("Invalid confidence")
+    if not isinstance(reason, str):
+        raise ValueError("Invalid reason")
+
 except Exception:
-    confidence = 0.0
-
-
-reason = str(
-    result.get("reason", "")
-)
-
-
-# 防止奇怪置信度
-confidence = max(
-    0.0,
-    min(1.0, confidence),
-)
-
-
-# 非法 action 一律当 keep
-if action not in ("keep", "delete"):
-    action = "keep"
-    confidence = 0.0
-    reason = "模型返回了未知 action，安全起见保留"
+    # 模型输出不符合约定时不进行任何写操作。
+    print("Invalid AI response; keeping comment.")
+    sys.exit(0)
 
 
 print(f"AI action: {action}")
